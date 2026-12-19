@@ -141,6 +141,8 @@ async function signPhotos(list) {
 // ---------- State ----------
 let entries = [];        // my beers
 let others = [];         // friends' beers (cloud)
+let cheers = new Map();  // checkin id -> Set of user ids
+let comments = new Map(); // checkin id -> [{id, user, body, created}]
 let me = null;           // my profile
 let people = new Map();  // id -> profile (me, friends, pending)
 let friendRows = [];     // friendships rows
@@ -410,16 +412,50 @@ function renderFeed(el) {
   for (const e of [...others].sort((a, b) => a.date.localeCompare(b.date) || a.created - b.created)) {
     const k = e.user + '|' + e.iata; if (!first.has(k)) first.set(k, e.id);
   }
-  const posts = [...others].sort((a, b) => b.created - a.created).slice(0, 60);
+  const posts = [...others, ...entries].sort((a, b) => b.created - a.created).slice(0, 60);
   if (!friendIds().length) { el.innerHTML = `<p class="hint">No friends yet. Open the Friends tab and send someone your invite link.</p>`; return; }
   if (!posts.length) { el.innerHTML = `<p class="hint">Your friends haven't logged any beers yet.</p>`; return; }
   const backdated = e => { const [y, m, d] = e.date.split('-').map(Number); return (new Date(e.created) - new Date(y, m - 1, d)) > 3 * 86400000; };
   el.innerHTML = `<div class="feed">${posts.map(e => { const ap = apOf(e), src = safeImg(e.photo);
-    return `<article class="post"><div class="ph-head"><button type="button" class="who" data-person="${esc(e.user)}">${esc(nameOf(e.user))}</button>
+    return `<article class="post"><div class="ph-head">${e.user === uid ? '<span class="who">You</span>' : `<button type="button" class="who" data-person="${esc(e.user)}">${esc(nameOf(e.user))}</button>`}
       ${first.get(e.user + '|' + e.iata) === e.id ? '<span class="badge">New airport!</span>' : ''}<span class="when">${esc(ago(e.created))}${e.verified ? ' · ✓ at the airport' : ' · back-dated'}</span></div>
       <div><b>${esc(e.beer)}</b> <span class="stars">${stars(e.rating)}</span><br><span class="hint" style="font-size:15px">${esc(e.iata)} · ${esc(ap[1])} · ${esc(placeLine(ap))} · ${esc(fmtDate(e.date))}</span></div>
-      ${src ? `<img class="photo-big" src="${esc(src)}" alt="Photo of ${esc(e.beer)}" loading="lazy">` : ''}${e.note ? `<p style="margin:0">${esc(e.note)}</p>` : ''}</article>`; }).join('')}</div>`;
+      ${src ? `<img class="photo-big" src="${esc(src)}" alt="Photo of ${esc(e.beer)}" loading="lazy">` : ''}${e.note ? `<p style="margin:0">${esc(e.note)}</p>` : ''}
+      ${socialHtml(e)}</article>`; }).join('')}</div>`;
 }
+
+function socialHtml(e) {
+  const ch = cheers.get(e.id) || new Set(), mine = ch.has(uid), cs = comments.get(e.id) || [];
+  const who = [...ch].map(id => id === uid ? 'you' : nameOf(id));
+  return `<div class="social"><button type="button" class="cheer${mine ? ' on' : ''}" data-cheer="${esc(e.id)}" aria-pressed="${mine}">🍻 Cheers${ch.size ? ' · ' + ch.size : ''}</button>
+    ${who.length ? `<span class="hint" style="font-size:14px">${esc(who.slice(0, 3).join(', '))}${who.length > 3 ? ` +${who.length - 3}` : ''}</span>` : ''}</div>
+    ${cs.length ? `<ul class="comments">${cs.map(c => `<li><b>${esc(c.user === uid ? 'You' : nameOf(c.user))}</b> ${esc(c.body)}${c.user === uid || e.user === uid ? ` <button type="button" class="link" data-uncomment="${esc(c.id)}" data-on="${esc(e.id)}" aria-label="Delete comment">×</button>` : ''}</li>`).join('')}</ul>` : ''}
+    <form class="comment-form" data-comment="${esc(e.id)}"><input name="body" maxlength="300" placeholder="Say something…" aria-label="Comment" autocomplete="off"><button type="submit" class="ghost">Send</button></form>`;
+}
+async function toggleCheer(id) {
+  const set = cheers.get(id) || new Set(); cheers.set(id, set);
+  const had = set.has(uid);
+  had ? set.delete(uid) : set.add(uid); render();
+  const {error} = had ? await sb.from('cheers').delete().eq('checkin_id', id).eq('user_id', uid) : await sb.from('cheers').insert({checkin_id: id});
+  if (error) { had ? set.add(uid) : set.delete(uid); render(); toast(error.message); }
+}
+async function loadReactions() {
+  const [{data: ch}, {data: cm}] = await Promise.all([sb.from('cheers').select('checkin_id,user_id'), sb.from('comments').select('*').order('created_at')]);
+  cheers = new Map(); comments = new Map();
+  for (const r of ch || []) { if (!cheers.has(r.checkin_id)) cheers.set(r.checkin_id, new Set()); cheers.get(r.checkin_id).add(r.user_id); }
+  for (const r of cm || []) { if (!comments.has(r.checkin_id)) comments.set(r.checkin_id, []); comments.get(r.checkin_id).push({id: r.id, user: r.user_id, body: r.body, created: Date.parse(r.created_at) || 0}); }
+}
+$('list').addEventListener('submit', async e => {
+  const f = e.target.closest('form[data-comment]'); if (!f) return;
+  e.preventDefault();
+  const body = f.body.value.trim(); if (!body) return;
+  const id = f.dataset.comment;
+  const {data, error} = await sb.from('comments').insert({checkin_id: id, body}).select().single();
+  if (error) return toast(error.message);
+  if (!comments.has(id)) comments.set(id, []);
+  comments.get(id).push({id: data.id, user: uid, body: data.body, created: Date.parse(data.created_at) || Date.now()});
+  render();
+});
 
 function renderBoard(el) {
   const year = String(new Date().getFullYear());
@@ -431,7 +467,7 @@ function renderBoard(el) {
   }).sort((a, b) => b[boardMetric] - a[boardMetric] || b.airports - a.airports || b.beers - a.beers || b.countries - a.countries);
   const max = Math.max(1, ...rows.map(r => r[boardMetric]));
   const seg = (k, l, cur, attr) => `<button type="button" ${attr}="${k}" aria-pressed="${k === cur}">${l}</button>`;
-  el.innerHTML = `<div class="seg">${seg('points', 'Points', boardMetric, 'data-metric')}${seg('airports', 'Airports', boardMetric, 'data-metric')}${seg('countries', 'Countries', boardMetric, 'data-metric')}${seg('beers', 'Beers', boardMetric, 'data-metric')}
+  el.innerHTML = `<div class="seg">${seg('points', 'Points', boardMetric, 'data-metric')}${seg('airports', 'Airports', boardMetric, 'data-metric')}${seg('beers', 'Beers', boardMetric, 'data-metric')}${seg('countries', 'Countries', boardMetric, 'data-metric')}
     <span style="width:12px"></span>${seg('all', 'All time', boardPeriod, 'data-period')}${seg('year', 'This year', boardPeriod, 'data-period')}</div>
     <div class="board">${rows.map((r, i) => { const p = people.get(r.id);
       return `<button type="button" class="rowb${r.id === uid ? ' me' : ''}" data-person="${esc(r.id)}"><span class="rk">${i + 1}</span>
@@ -490,6 +526,8 @@ $('viewing').addEventListener('click', e => { if (e.target.id === 'backMine') vi
 $('list').addEventListener('click', async e => {
   const t = e.target.closest('button,[data-i]'); if (!t) return;
   const d = t.dataset;
+  if (d.cheer) return toggleCheer(d.cheer);
+  if (d.uncomment) { const {error} = await sb.from('comments').delete().eq('id', d.uncomment); if (error) return toast(error.message); comments.set(d.on, (comments.get(d.on) || []).filter(c => c.id !== d.uncomment)); return render(); }
   if (d.edit) return openForm(entries.find(x => x.id === d.edit));
   if (d.del) return askDelete(entries.find(x => x.id === d.del));
   if (d.metric) { boardMetric = d.metric; return render(); }
@@ -889,6 +927,7 @@ async function afterProfile() {
   }
   await loadSocial();
   try { await loadCheckins(); } catch (ex) { toast('Could not load beers: ' + ex.message); }
+  try { await loadReactions(); } catch {}
   $('storeNote').textContent = `Signed in as ${me.display_name} (@${me.handle}).`;
   $('btnSignOut').hidden = false;
   render(); fitShown();
@@ -916,7 +955,7 @@ async function onSession(session) {
   const newUid = session?.user?.id || null;
   if (handledSession && newUid === uid) return;
   handledSession = true; uid = newUid; signedInEmail = session?.user?.email || '';
-  me = null; entries = []; others = []; people = new Map(); friendRows = []; viewing = null; selected = null;
+  me = null; entries = []; others = []; cheers = new Map(); comments = new Map(); people = new Map(); friendRows = []; viewing = null; selected = null;
   if (!uid) { $('btnSignOut').hidden = true; $('banner').hidden = true; $('storeNote').textContent = 'Sign in to save your beers to your account.'; showSignIn(); render(); return; }
   showAuth('<h2>Loading…</h2>');
   const {data, error} = await sb.from('profiles').select('*').eq('id', uid).maybeSingle();

@@ -48,6 +48,22 @@ create table if not exists public.friendships (
   check (requested_by in (user_a, user_b))
 );
 
+-- Cheers (one-tap like) and comments on a beer. Seen by whoever can see the beer.
+create table if not exists public.cheers (
+  checkin_id uuid not null references public.checkins (id) on delete cascade,
+  user_id uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (checkin_id, user_id)
+);
+create table if not exists public.comments (
+  id uuid primary key default gen_random_uuid(),
+  checkin_id uuid not null references public.checkins (id) on delete cascade,
+  user_id uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  body text not null check (char_length(btrim(body)) between 1 and 300),
+  created_at timestamptz not null default now()
+);
+create index if not exists comments_checkin_idx on public.comments (checkin_id, created_at);
+
 -- ---------- Helpers ----------
 create or replace function public.is_friend(a uuid, b uuid)
 returns boolean language sql stable security definer set search_path = public as $$
@@ -62,6 +78,12 @@ returns boolean language sql stable security definer set search_path = public as
   select a = b or exists (
     select 1 from friendships where user_a = least(a, b) and user_b = greatest(a, b)
   );
+$$;
+
+-- Can user a see beer c? (their own, or a friend's)
+create or replace function public.can_see_checkin(a uuid, c uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from checkins where id = c and (user_id = a or public.is_friend(a, user_id)));
 $$;
 
 -- Open an invite link: become friends with its owner straight away.
@@ -132,6 +154,8 @@ $$;
 alter table public.profiles enable row level security;
 alter table public.checkins enable row level security;
 alter table public.friendships enable row level security;
+alter table public.cheers enable row level security;
+alter table public.comments enable row level security;
 
 drop policy if exists "profiles: see self and people you know" on public.profiles;
 create policy "profiles: see self and people you know" on public.profiles
@@ -170,6 +194,27 @@ create policy "friendships: accept a request sent to you" on public.friendships
 drop policy if exists "friendships: remove" on public.friendships;
 create policy "friendships: remove" on public.friendships
   for delete to authenticated using (auth.uid() in (user_a, user_b));
+drop policy if exists "cheers: see on beers you can see" on public.cheers;
+create policy "cheers: see on beers you can see" on public.cheers
+  for select to authenticated using (public.can_see_checkin(auth.uid(), checkin_id));
+drop policy if exists "cheers: give own" on public.cheers;
+create policy "cheers: give own" on public.cheers
+  for insert to authenticated with check (user_id = auth.uid() and public.can_see_checkin(auth.uid(), checkin_id));
+drop policy if exists "cheers: take back own" on public.cheers;
+create policy "cheers: take back own" on public.cheers
+  for delete to authenticated using (user_id = auth.uid());
+
+drop policy if exists "comments: see on beers you can see" on public.comments;
+create policy "comments: see on beers you can see" on public.comments
+  for select to authenticated using (public.can_see_checkin(auth.uid(), checkin_id));
+drop policy if exists "comments: write own" on public.comments;
+create policy "comments: write own" on public.comments
+  for insert to authenticated with check (user_id = auth.uid() and public.can_see_checkin(auth.uid(), checkin_id));
+drop policy if exists "comments: delete own or on your beer" on public.comments;
+create policy "comments: delete own or on your beer" on public.comments
+  for delete to authenticated using (
+    user_id = auth.uid() or exists (select 1 from checkins where id = checkin_id and user_id = auth.uid()));
+revoke update on public.cheers, public.comments from authenticated;
 -- New friendships are only made through accept_invite and request_friend.
 
 -- The profile owner can edit only these columns.
