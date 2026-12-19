@@ -32,6 +32,8 @@ create table if not exists public.checkins (
 -- Location proof: the app checks the phone's position against the airport when you check in.
 alter table public.checkins add column if not exists verified boolean not null default false;
 alter table public.checkins add column if not exists distance_km real;
+-- Volume in ml (optional). The app shows it in cl.
+alter table public.checkins add column if not exists volume_ml smallint check (volume_ml between 10 and 5000);
 
 create index if not exists checkins_user_idx on public.checkins (user_id, drank_on desc);
 create index if not exists checkins_created_idx on public.checkins (created_at desc);

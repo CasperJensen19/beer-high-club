@@ -179,6 +179,7 @@ textarea{resize:vertical;min-height:76px}
 .rate label:hover{transform:scale(1.15)}
 .rate label.on{color:light-dark(#f2b33d,#e8b45a)}
 .rate input:focus-visible+label{outline:3px solid var(--coral);border-radius:12px}
+.volrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}.volrow .field{flex:1 1 110px}.volrow .seg button{min-height:46px;padding:0 14px}
 .row2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:14px}
 .photo{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .photo img{width:72px;height:72px;object-fit:cover;border-radius:16px}
@@ -250,6 +251,8 @@ textarea.io{font:13px/1.4 ui-monospace,monospace;min-height:160px;width:100%;bor
       <div class="picked" id="apPicked" hidden></div>
     </div>
     <label>Beer<input id="beerName" type="text" placeholder="e.g. Carlsberg Pilsner" maxlength="120"></label>
+    <div class="vol"><label for="beerVol">Volume in cl (optional)</label>
+      <div class="volrow"><input id="beerVol" class="field" type="text" inputmode="decimal" autocomplete="off" placeholder="e.g. 40" maxlength="6"><div class="seg" id="volPick" role="group" aria-label="Common sizes"><button type="button" data-cl="25">25</button><button type="button" data-cl="33">33</button><button type="button" data-cl="40">40</button><button type="button" data-cl="50">50</button></div></div></div>
     <fieldset class="rate" id="rate"><legend>Rating</legend></fieldset>
     <div class="row2">
       <label>Date<input id="beerDate" type="date"></label>

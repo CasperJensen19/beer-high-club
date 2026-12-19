@@ -92,7 +92,7 @@ const urlCache = new Map(); // photo_path -> signed url
 const fromRow = r => ({
   id: r.id, user: r.user_id, created: Date.parse(r.created_at) || 0, iata: r.iata,
   apName: r.airport_name, apCity: r.city, apCountry: r.country, lat: r.lat, lon: r.lon,
-  beer: r.beer, rating: r.rating, date: r.drank_on, price: r.price || '', note: r.note || '',
+  beer: r.beer, rating: r.rating, date: r.drank_on, price: r.price || '', volumeMl: r.volume_ml ?? null, note: r.note || '',
   photoPath: r.photo_path || null, photo: r.photo_path ? urlCache.get(r.photo_path) || null : null,
   verified: !!r.verified, distanceKm: r.distance_km ?? null
 });
@@ -118,7 +118,10 @@ const cloud = {
       urlCache.set(path, e.photo);
       photoPath = path;
     } else if (!e.photo) photoPath = null;
-    const {data, error} = await sb.from('checkins').upsert(toRow({...e, photoPath})).select().single();
+    const row = toRow({...e, photoPath});
+    // Only sent when used, so beers without a volume still save if the database lacks the column.
+    if (e.volumeMl || old?.volumeMl) row.volume_ml = e.volumeMl || null;
+    const {data, error} = await sb.from('checkins').upsert(row).select().single();
     if (error) throw new Error('Could not save: ' + error.message);
     if (old?.photoPath && old.photoPath !== photoPath) sb.storage.from('photos').remove([old.photoPath]).catch(() => {});
     return fromRow(data);
@@ -326,6 +329,9 @@ function statsOf(list) {
 // ---------- Render helpers ----------
 const stars = n => '★'.repeat(n) + '☆'.repeat(5 - n);
 const fmtDate = d => { try { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}); } catch { return d; } };
+// Volume is typed and shown in cl, stored in ml.
+const fmtVol = ml => ml ? `${+(ml / 10).toFixed(1)} cl` : '';
+const cleanMl = v => Number.isFinite(+v) && +v >= 10 && +v <= 5000 ? Math.round(+v) : null;
 const placeLine = ap => [ap[2], regionName(ap[3])].filter(Boolean).join(', ');
 const ago = t => { const s = (Date.now() - t) / 1000; if (s < 90) return 'just now'; if (s < 3600) return Math.round(s / 60) + ' min ago'; if (s < 86400) return Math.round(s / 3600) + ' h ago'; if (s < 86400 * 7) return Math.round(s / 86400) + ' d ago'; return new Date(t).toLocaleDateString(undefined, {day: 'numeric', month: 'short'}); };
 const safeImg = u => typeof u === 'string' && (u.startsWith('data:image/') || u.startsWith('https://') || u.startsWith('blob:')) ? u : '';
@@ -334,7 +340,7 @@ const mugIcon = `<svg width="30" height="30" viewBox="-14 -34 30 36" aria-hidden
 function beerHtml(e, showAirport, mine) {
   const ap = apOf(e), src = safeImg(e.photo);
   const img = src ? `<img src="${esc(src)}" alt="Photo of ${esc(e.beer)}" loading="lazy">` : `<div class="ph">${mugIcon}</div>`;
-  const sub = [showAirport ? `${e.iata}${ap[2] ? ' · ' + ap[2] : ''}` : '', fmtDate(e.date), e.price, e.verified ? '✓ at the airport' : 'back-dated'].filter(Boolean).map(esc).join(' · ');
+  const sub = [showAirport ? `${e.iata}${ap[2] ? ' · ' + ap[2] : ''}` : '', fmtDate(e.date), fmtVol(e.volumeMl), e.price, e.verified ? '✓ at the airport' : 'back-dated'].filter(Boolean).map(esc).join(' · ');
   const acts = mine ? `<div class="acts"><button type="button" data-edit="${esc(e.id)}">Edit</button><button type="button" data-del="${esc(e.id)}">Delete</button></div>` : '<span></span>';
   return `<div class="beer">${img}<b>${esc(e.beer)} <span class="stars" aria-label="${e.rating} of 5">${stars(e.rating)}</span></b>
     ${acts}<small>${sub}</small>${e.note ? `<p class="note">${esc(e.note)}</p>` : ''}</div>`;
@@ -419,7 +425,7 @@ function renderFeed(el) {
   el.innerHTML = `<div class="feed">${posts.map(e => { const ap = apOf(e), src = safeImg(e.photo);
     return `<article class="post"><div class="ph-head">${e.user === uid ? '<span class="who">You</span>' : `<button type="button" class="who" data-person="${esc(e.user)}">${esc(nameOf(e.user))}</button>`}
       ${first.get(e.user + '|' + e.iata) === e.id ? '<span class="badge">New airport!</span>' : ''}<span class="when">${esc(ago(e.created))}${e.verified ? ' · ✓ at the airport' : ' · back-dated'}</span></div>
-      <div><b>${esc(e.beer)}</b> <span class="stars">${stars(e.rating)}</span><br><span class="hint" style="font-size:15px">${esc(e.iata)} · ${esc(ap[1])} · ${esc(placeLine(ap))} · ${esc(fmtDate(e.date))}</span></div>
+      <div><b>${esc(e.beer)}</b> <span class="stars">${stars(e.rating)}</span><br><span class="hint" style="font-size:15px">${esc(e.iata)} · ${esc(ap[1])} · ${esc(placeLine(ap))} · ${esc(fmtDate(e.date))}${e.volumeMl ? ' · ' + esc(fmtVol(e.volumeMl)) : ''}</span></div>
       ${src ? `<img class="photo-big" src="${esc(src)}" alt="Photo of ${esc(e.beer)}" loading="lazy">` : ''}${e.note ? `<p style="margin:0">${esc(e.note)}</p>` : ''}
       ${socialHtml(e)}</article>`; }).join('')}</div>`;
 }
@@ -567,6 +573,9 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 $('rate').insertAdjacentHTML('beforeend', [1, 2, 3, 4, 5].map(n => `<input type="radio" name="rating" id="r${n}" value="${n}"><label for="r${n}" aria-label="${n} star${n > 1 ? 's' : ''}">★</label>`).join(''));
 const paintRate = () => { $('rate').querySelectorAll('label').forEach((l, i) => l.classList.toggle('on', i < rating)); const r = $('r' + rating); if (r) r.checked = true; };
 $('rate').addEventListener('change', e => { rating = +e.target.value; paintRate(); });
+const paintVol = () => { const v = $('beerVol').value.trim().replace(',', '.'); $('volPick').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', v !== '' && +v === +b.dataset.cl)); };
+$('beerVol').addEventListener('input', paintVol);
+$('volPick').addEventListener('click', e => { const b = e.target.closest('[data-cl]'); if (!b) return; $('beerVol').value = b.getAttribute('aria-pressed') === 'true' ? '' : b.dataset.cl; paintVol(); });
 
 function setPicked(ap) {
   picked = ap;
@@ -606,6 +615,7 @@ function openForm(entry) {
   $('beerName').value = entry?.beer || '';
   $('beerDate').value = entry?.date || today();
   $('beerPrice').value = entry?.price || '';
+  $('beerVol').value = entry?.volumeMl ? +(entry.volumeMl / 10).toFixed(1) : ''; paintVol();
   $('beerNote').value = entry?.note || '';
   rating = entry?.rating || 4; paintRate();
   setPhoto(entry?.photo || null);
@@ -737,10 +747,12 @@ $('form').addEventListener('submit', async e => {
   if (!picked) return err('Pick an airport first.');
   const beer = $('beerName').value.trim();
   if (!beer) return err('What beer was it?');
+  const volText = $('beerVol').value.trim().replace(',', '.'), volumeMl = volText ? cleanMl(+volText * 10) : null;
+  if (volText && !volumeMl) return err('Volume should be a number in cl between 1 and 500, e.g. 33 or 47.3.');
   const entry = {
     id: editing?.id || newId(), created: editing?.created || Date.now(), user: uid,
     iata: picked[0], apName: picked[1], apCity: picked[2], apCountry: picked[3], lat: picked[4], lon: picked[5],
-    beer, rating, date: $('beerDate').value || today(), price: $('beerPrice').value.trim(), note: $('beerNote').value.trim(), photo,
+    beer, rating, date: $('beerDate').value || today(), price: $('beerPrice').value.trim(), volumeMl, note: $('beerNote').value.trim(), photo,
     photoPath: editing?.photoPath || null
   };
   const isNewAirport = !entries.some(x => x.iata === entry.iata && x.id !== entry.id);
@@ -814,7 +826,7 @@ function cleanEntry(x) {
   const ap = byIata.get(x.iata.toUpperCase());
   return {id: x.id, created: +x.created || Date.now(), iata: x.iata.slice(0, 3).toUpperCase(),
     apName: String(x.apName || ap?.[1] || ''), apCity: String(x.apCity || ap?.[2] || ''), apCountry: /^[A-Z]{2}$/.test(x.apCountry) ? x.apCountry : (ap?.[3] || ''), lat: +x.lat || ap?.[4] || 0, lon: +x.lon || ap?.[5] || 0,
-    beer: x.beer.slice(0, 120) || '?', rating: Math.min(5, Math.max(1, Math.round(+x.rating) || 3)), date: /^\d{4}-\d\d-\d\d$/.test(x.date) ? x.date : today(), price: String(x.price || '').slice(0, 30), note: String(x.note || '').slice(0, 500),
+    beer: x.beer.slice(0, 120) || '?', rating: Math.min(5, Math.max(1, Math.round(+x.rating) || 3)), date: /^\d{4}-\d\d-\d\d$/.test(x.date) ? x.date : today(), price: String(x.price || '').slice(0, 30), volumeMl: cleanMl(x.volumeMl), note: String(x.note || '').slice(0, 500),
     photo: typeof x.photo === 'string' && x.photo.startsWith('data:image/') ? x.photo : null,
     verified: x.verified === true, distanceKm: Number.isFinite(+x.distanceKm) && x.distanceKm !== null ? +x.distanceKm : null};
 }
@@ -972,7 +984,7 @@ function loadScript(src) {
 
 addEventListener('claude:export', e => e.detail?.setRows?.('#list', [...entries].sort((a, b) => b.date.localeCompare(a.date)).map(x => {
   const ap = apOf(x);
-  return {Date: x.date, Airport: x.iata, 'Airport name': ap[1], City: ap[2], Country: regionName(ap[3]), Beer: x.beer, Rating: x.rating, Price: x.price || '', Note: x.note || ''};
+  return {Date: x.date, Airport: x.iata, 'Airport name': ap[1], City: ap[2], Country: regionName(ap[3]), Beer: x.beer, Rating: x.rating, 'Volume (cl)': x.volumeMl ? x.volumeMl / 10 : '', Price: x.price || '', Note: x.note || ''};
 })));
 
 // ---------- Start ----------
