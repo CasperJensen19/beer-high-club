@@ -213,7 +213,8 @@ function boxFor(points, minW = 60) {
 const fitShown = (smooth = true) => { const t = boxFor(groupsOf(shownEntries()).map(g => proj(g.ap[5], g.ap[4]))); if (smooth) animateTo(t); else { vb = t; setVB(); } };
 
 // Markers: nearby airports merge into a numbered bubble; on their own (or zoomed in) they are beer mugs.
-let pinGroups = [], shownKeys = new Set(), clusters = [];
+let pinGroups = [], shownKeys = new Set(), clusters = [], celebrate = null, celebrateT = 0;
+const MUG_PPU = 5; // pixels per map unit at which dots turn into mugs (about country-level zoom)
 const MUG = `<ellipse class="shadow" cx="0" cy="0" rx="10" ry="3.5"/>
   <path class="body" d="M-10 -26h18v20a4 4 0 0 1-4 4h-10a4 4 0 0 1-4-4z"/>
   <path class="body" d="M8 -21h3.5a4.5 4.5 0 0 1 0 9H8" fill="none"/>
@@ -237,11 +238,15 @@ function drawPins() {
     if (c.items.length === 1) {
       const g = c.items[0].g, n = g.beers.length;
       const both = mineSet?.has(g.iata) ? ' both' : '', sel = g.iata === selected ? ' sel' : '';
-      return `<g class="mk mug${both}${sel}${isNew}" data-i="${esc(g.iata)}" transform="${tr}"><title>${esc(g.iata)} · ${esc(g.ap[1])} · ${n} beer${n > 1 ? 's' : ''}</title>${MUG}${n > 1 ? `<circle class="cnt" cx="11" cy="-30" r="8"/><text class="cnt-t" x="11" y="-30">${n}</text>` : ''}</g>`;
+      const title = `<title>${esc(g.iata)} · ${esc(g.ap[1])} · ${n} beer${n > 1 ? 's' : ''}</title>`;
+      // Up close (or right after you collect it) an airport is a little mug; from afar a dot sized by beers: 1, 2–9, 10+.
+      if (ppu >= MUG_PPU || g.iata === celebrate) return `<g class="mk mug${both}${sel}${isNew}" data-i="${esc(g.iata)}" transform="${tr}">${title}${MUG}${n > 1 ? `<circle class="cnt" cx="11" cy="-30" r="8"/><text class="cnt-t" x="11" y="-30">${n}</text>` : ''}</g>`;
+      const r = n >= 10 ? 9 : n >= 2 ? 7 : 5.5;
+      return `<g class="mk${both}${sel}${isNew}" data-i="${esc(g.iata)}" transform="${tr}" style="transform-origin:50% 50%">${title}<circle class="dot-ring" r="${r + 4}"/><circle class="dot" r="${r}"/><circle r="16" fill="transparent"/></g>`;
     }
-    const n = c.items.length, r = 14 + Math.min(12, Math.log2(n) * 4);
+    const n = c.items.length, r = 12 + Math.min(10, Math.log2(n) * 3);
     const both = mineSet && c.items.some(t => mineSet.has(t.g.iata)) ? ' both' : '';
-    return `<g class="mk cl${both}${isNew}" data-cl="${i}" transform="${tr}"><title>${n} airports: ${esc(c.items.map(t => t.g.iata).join(', '))}</title><circle cx="0" cy="${-r}" r="${r + 5}" fill="var(--honey)" opacity=".35"/><circle class="bub" cx="0" cy="${-r}" r="${r}"/><text x="0" y="${-r}">${n}</text></g>`;
+    return `<g class="mk cl${both}${isNew}" data-cl="${i}" transform="${tr}" style="transform-origin:50% 50%"><title>${n} airports: ${esc(c.items.map(t => t.g.iata).join(', '))}</title><circle r="${r + 5}" fill="var(--honey)" opacity=".3"/><circle class="bub" r="${r}"/><text x="0" y="0">${n}</text></g>`;
   }).join('');
   gP.innerHTML = html;
   const s = gP.querySelector('.sel'); if (s) gP.appendChild(s);
@@ -302,12 +307,18 @@ function groupsOf(list) {
   out.forEach(g => { g.beers.sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created); g.last = g.beers[0].date; });
   return out.sort((a, b) => b.last.localeCompare(a.last));
 }
-// Points (placeholder values, still open in the design doc): a new airport beats a revisit.
-const POINTS = {newAirport: 10, revisit: 3};
+// Points (agreed with Casper): 10 for a new airport, 2 for a revisit (once per airport per day).
+// Only beers verified at the airport score; back-dated / pre-app beers show on the map but give 0 points.
+const POINTS = {newAirport: 10, revisit: 2};
 function statsOf(list) {
   const airports = new Set(list.map(e => e.iata)).size;
-  return {airports, countries: new Set(list.map(e => apOf(e)[3]).filter(Boolean)).size, beers: list.length,
-    points: airports * POINTS.newAirport + (list.length - airports) * POINTS.revisit};
+  const ok = list.filter(e => e.verified), seen = new Set(), days = new Set();
+  let points = 0;
+  for (const e of [...ok].sort((a, b) => a.date.localeCompare(b.date) || a.created - b.created)) {
+    if (!seen.has(e.iata)) { seen.add(e.iata); days.add(e.iata + '|' + e.date); points += POINTS.newAirport; }
+    else if (!days.has(e.iata + '|' + e.date)) { days.add(e.iata + '|' + e.date); points += POINTS.revisit; }
+  }
+  return {airports, countries: new Set(list.map(e => apOf(e)[3]).filter(Boolean)).size, beers: list.length, points};
 }
 
 // ---------- Render helpers ----------
@@ -718,6 +729,7 @@ $('form').addEventListener('submit', async e => {
   render();
   const [x, y] = proj(apOf(saved)[5], apOf(saved)[4]); const w = 160, h = w * vb.h / vb.w;
   animateTo({x: x - w / 2, y: y - h / 2 - h * 0.08, w, h});
+  if (isNewAirport && !editing) { celebrate = saved.iata; clearTimeout(celebrateT); celebrateT = setTimeout(() => { celebrate = null; drawPins(); }, 4000); drawPins(); }
   toast(editing ? 'Saved.' : isNewAirport ? `New airport collected: ${saved.iata}!` : `Another beer at ${saved.iata}. Cheers!`);
 });
 
